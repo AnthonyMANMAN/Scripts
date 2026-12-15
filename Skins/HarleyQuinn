@@ -1,0 +1,106 @@
+// ==UserScript==
+// @name         Harley Quinn
+// @namespace    http://tampermonkey.net/
+// @version      2.0
+// @description  Use a 4 × 4 sprite sheet with corrected directions on default2.
+// @match        *://gameofbombs.com/*
+// @grant        none
+// @sandbox      raw
+// @run-at       document-start
+// ==/UserScript==
+
+(() => {
+    'use strict';
+
+    const sheet = 'https://raw.githubusercontent.com/AnthonyMANMAN/Scripts/refs/heads/main/Skins/hqbat.webp';
+    // Keep sheet rows in physical order. Only lookLut translates directions.
+    // Input slots: up, right, down, left. Sheet: down, left, right, up.
+    const directions = [3, 2, 0, 1];
+    const rows = [0, 1, 2, 3];
+    const proto = HTMLImageElement.prototype;
+    const src = Object.getOwnPropertyDescriptor(proto, 'src');
+    if (!src?.set || !src.configurable) {
+        console.warn('[Pwnyy] Cannot intercept image sources');
+        return;
+    }
+
+    let active = false;
+    let lastSprite, lastSkin, lastTemplate;
+    const pending = new WeakMap();
+
+    function configure() {
+        if (!active) return;
+        const sprites = window.sprites?._static;
+        const sprite = sprites?.default2;
+        const skin = sprite?.skin;
+        if (!skin) return;
+        const template = sprites.sailormoon?.skin;
+        if (sprite === lastSprite && skin === lastSkin && template === lastTemplate) return;
+
+        const size = {
+            frameWidth: 32, frameHeight: 48,
+            renderWidth: 28, renderHeight: 42
+        };
+        Object.assign(sprite, size, {
+            row: rows.slice(), shad: [36, 71, 37, 16],
+            renderShiftX: 0, renderShiftY: -5
+        });
+        Object.assign(skin, size, {
+            row: rows.slice(), lookLut: directions.slice(),
+            animMirrorLeft: false,
+            animCount: 4, animCountSide: 4,
+            idleAnim: false, idleAnimCount: 1, idleAnimCountSide: 1,
+            publicFrame: [0, 0], hasSoul: false
+        });
+        // Keep native animation timing when the reference skin is registered.
+        for (const key of ['animSpeed', 'animSpeedSide']) {
+            if (Number.isFinite(template?.[key])) skin[key] = template[key];
+        }
+        lastSprite = sprite;
+        lastSkin = skin;
+        lastTemplate = template;
+        console.info('[Pwnyy] Applied 32×48 frames to default2');
+    }
+
+    // Validate the sheet before changing the game's image or frame dimensions.
+    const ready = new Promise(resolve => {
+        const probe = new Image();
+        const timer = setTimeout(() => finish(false), 8000);
+        function finish(ok) {
+            clearTimeout(timer);
+            probe.onload = probe.onerror = null;
+            if (!ok) console.warn('[Pwnyy] Expected a readable 128×192 sheet. Keeping original.');
+            resolve(ok);
+        }
+        probe.crossOrigin = 'anonymous';
+        probe.onload = () => finish(probe.naturalWidth === 128 && probe.naturalHeight === 192);
+        probe.onerror = () => finish(false);
+        src.set.call(probe, sheet);
+    });
+
+    Object.defineProperty(proto, 'src', {
+        ...src,
+        set(value) {
+            pending.delete(this);
+            if (typeof value !== 'string' ||
+                !/(?:^|\/)character_gold\.png$/i.test(value.split(/[?#]/)[0])) {
+                return src.set.call(this, value);
+            }
+            const ticket = {};
+            pending.set(this, ticket);
+            ready.then(ok => {
+                if (pending.get(this) !== ticket) return;
+                pending.delete(this);
+                if (!ok) return src.set.call(this, value);
+                this.crossOrigin = 'anonymous';
+                active = true;
+                configure();
+                src.set.call(this, sheet);
+                this.addEventListener('load', configure, {once: true});
+            });
+        }
+    });
+
+    // Also handle delayed registration and sprite recreation on room changes.
+    setInterval(configure, 250);
+})();
